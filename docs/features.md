@@ -6,7 +6,8 @@
 
 #### Fiber Type
 The `fiber_type` custom field with a data type of Selection is added to the `dcim.cable` content type. This field is
-used to indicate the specific ITU fiber type (such as G.652D) of the cable using pre-defined choices.
+used to indicate the fiber category (such as G.652.D or OM4) of the cable, chosen from the
+"Optical fiber types" choice set.
 
 #### Power Loss
 The `power_loss` custom field with a data type of Decimal is added to the `dcim.cable` content type. This field is used
@@ -35,7 +36,7 @@ The `max_tx_power` custom field with a data type of Decimal is added to the `dci
 used to calculate the maximum optical power of a device's transceiver.
 
 #### Minimum TX Power
-The `max_tx_power` custom field with a data type of Decimal is added to the `dcim.interface` content type. This field is
+The `min_tx_power` custom field with a data type of Decimal is added to the `dcim.interface` content type. This field is
 used to calculate the minimum optical power of a device's transceiver.
 
 #### RX Overload Threshold
