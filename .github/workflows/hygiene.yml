@@ -1,0 +1,30 @@
+# Private claude.ai links (sessions, projects, chats, artifacts) and session trailers open only
+# for their owner and leak IDs: none in a pull request's commits or its description (AGENTS.md).
+# The last step checks every tracked file too.
+name: Hygiene
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+jobs:
+  private-links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Commit messages
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/private_links.py --commits "$BASE..$HEAD"
+      - name: Description
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
+          python3 scripts/private_links.py --text "$RUNNER_TEMP/body.md"
+      - name: Tracked files
+        run: python3 scripts/private_links.py
