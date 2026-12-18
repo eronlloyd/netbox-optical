@@ -1,0 +1,89 @@
+name: NetBox integration
+# Uploads and runs the setup scripts in a throwaway NetBox (Docker), then checks the custom
+# fields against ictdesigntools through the REST API. Against a pinned NetBox release and the
+# latest image. Never talks to a real NetBox.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "43 6 * * *"  # catches a new NetBox release or an ictdesigntools change
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: netbox-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  netbox:
+    name: NetBox ${{ matrix.netbox }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        netbox: [v4.7.7, latest]
+    env:
+      NETBOX_URL: http://localhost:8000
+      NETBOX_TOKEN: 0123456789abcdef0123456789abcdef01234567  # a throwaway NetBox in this job
+      IMAGE: netboxcommunity/netbox:${{ matrix.netbox }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: eronlloyd/ictdesigntools
+          path: ictdesigntools
+      - uses: astral-sh/setup-uv@v7
+      - name: Start NetBox and its worker
+        run: |
+          docker pull -q "$IMAGE"
+          docker network create nb
+          docker volume create nb-scripts
+          docker run -d --name nb-pg --network nb -e POSTGRES_USER=netbox \
+            -e POSTGRES_PASSWORD=netbox -e POSTGRES_DB=netbox postgres:17-alpine
+          docker run -d --name nb-redis --network nb redis:7-alpine
+          # Listen on IPv4: the image's launcher binds "::", which some kernels refuse.
+          docker run --rm --entrypoint cat "$IMAGE" /opt/netbox/launch-netbox.sh \
+            | sed 's/--host "::"/--host "0.0.0.0"/' > launch.sh
+          chmod +x launch.sh
+          env="-e DB_HOST=nb-pg -e DB_USER=netbox -e DB_PASSWORD=netbox -e DB_NAME=netbox
+            -e REDIS_HOST=nb-redis -e REDIS_CACHE_HOST=nb-redis
+            -e SECRET_KEY=ci-secret-key-ci-secret-key-ci-secret-key-ci-secret-key-0000"
+          # The worker runs the scripts; both need the uploaded script files.
+          docker run -d --name netbox --network nb -p 8000:8080 $env \
+            -v nb-scripts:/opt/netbox/netbox/scripts \
+            -v "$PWD/launch.sh:/opt/netbox/launch-netbox.sh:ro" \
+            -e SUPERUSER_NAME=admin -e SUPERUSER_PASSWORD=admin "$IMAGE"
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$NETBOX_URL/api/status/" || true)
+            if [ "$code" = "200" ] || [ "$code" = "403" ]; then break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' netbox)" != true ]; then exit 1; fi
+            sleep 5
+          done
+          docker run -d --name netbox-worker --network nb $env \
+            -v nb-scripts:/opt/netbox/netbox/scripts \
+            --entrypoint /opt/netbox/venv/bin/python "$IMAGE" \
+            /opt/netbox/netbox/manage.py rqworker
+          for i in $(seq 1 60); do
+            if docker logs netbox-worker 2>&1 | grep -q "Listening on"; then break; fi
+            sleep 2
+          done
+          docker exec netbox /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py shell -c "
+          from users.models import Token, User
+          Token(user=User.objects.get(username='admin'), version=1, token='$NETBOX_TOKEN').save()
+          "
+      - name: NetBox version
+        run: |
+          curl -sf -H "Authorization: Token $NETBOX_TOKEN" "$NETBOX_URL/api/status/" \
+            | jq -r '"NetBox \(."netbox-version"), Python \(."python-version")"' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "ictdesigntools $(git -C ictdesigntools rev-parse --short HEAD)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run the scripts and check the fields with ictdesigntools
+        run: |
+          uv sync --locked --project ictdesigntools
+          uv run --project ictdesigntools python tests/netbox_integration.py
+      - if: failure()
+        run: |
+          docker logs netbox | tail -100
+          docker logs netbox-worker | tail -100
